@@ -8,6 +8,9 @@ import java.net.DatagramSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
+
 
 import config.Config;
 import protocolos.tcp.Roles;
@@ -22,6 +25,8 @@ import protocolos.udp.EventCastType;
 import protocolos.udp.ReceptorJanela;
 import protocolos.udp.mensagens.AckMessage;
 import protocolos.udp.mensagens.DataMessage;
+
+
 
 public final class Subscriber {
 
@@ -57,6 +62,8 @@ public final class Subscriber {
             udpSocket.setSoTimeout(1000);
             byte[] buf = new byte[EventCastMessage.TAMANHO_BUFFER];
             ReceptorJanela receptor = new ReceptorJanela();
+            
+            Set<String> entreguesQos2 = new HashSet<>();
 
             while (System.currentTimeMillis() - inicio < duracaoMs) {
                 DatagramPacket packet = new DatagramPacket(buf, buf.length);
@@ -76,11 +83,19 @@ public final class Subscriber {
                 if (msg instanceof DataMessage
                         && msg.getEventCastType() == EventCastType.DELIVER) {
                     DataMessage entrega = (DataMessage) msg;
-                    boolean nova = receptor.receber(entrega.getHopSeq());
+                    receptor.receber(entrega.getHopSeq());
 
-                    // G1 (qos 1): regista todas as chegadas, mesmo repetidas.
-                    // G2 (qos 2): regista só a primeira vez que a entrega chega.
-                    if (nova || entrega.getQos() == 1) {
+                    boolean deveEscreverLog;
+                    if (entrega.getQos() == 1) {
+                        // G1 (qos 1): regista todas as chegadas (inclusive retransmissões).
+                        deveEscreverLog = true;
+                    } else {
+                        // G2 (qos 2): unicidade ponta a ponta por (topico, msgId).
+                        String chaveMsg = entrega.getTopico() + "\u0000" + entrega.getMsgId();
+                        deveEscreverLog = entreguesQos2.add(chaveMsg);
+                    }
+
+                    if (deveEscreverLog) {
                         logWriter.write(System.currentTimeMillis() + " " + id + " "
                                 + entrega.getTopico() + " " + entrega.getMsgId());
                         logWriter.newLine();

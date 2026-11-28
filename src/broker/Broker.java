@@ -407,31 +407,41 @@ public class Broker {
 
         for (Map.Entry<String, Map<String, Integer>> entry : subscriberSubscriptions.entrySet()) {
             String subscriberId = entry.getKey();
+            int maxQosFiltros = -1;
+
             for (Map.Entry<String, Integer> subscription : entry.getValue().entrySet()) {
                 if (corresponde(message.getTopico(), subscription.getKey())) {
-                    entregar(message, subscriberId);
-                    break;
+                    maxQosFiltros = Math.max(maxQosFiltros, subscription.getValue());
                 }
+            }
+
+            if (maxQosFiltros != -1) {
+                entregar(message, subscriberId, maxQosFiltros);
             }
         }
     }
 
     // Entrega uma mensagem a um subscritor específico, considerando o QoS efetivo.
     private void entregar(DataMessage message, String subscriberId) {
-        EntregaSubscritor entrega = entregas.get(subscriberId);
-        if (entrega == null) return;
-
-        int qosSubscriber = 1;
         Map<String, Integer> subscriptions = subscriberSubscriptions.get(subscriberId);
+        int maxQosFiltros = -1;
         if (subscriptions != null) {
             for (Map.Entry<String, Integer> s : subscriptions.entrySet()) {
                 if (corresponde(message.getTopico(), s.getKey())) {
-                    qosSubscriber = s.getValue();
-                    break;
+                    maxQosFiltros = Math.max(maxQosFiltros, s.getValue());
                 }
             }
         }
-        int qosEfetivo = Math.min(message.getQos(), qosSubscriber);
+        if (maxQosFiltros != -1) {
+            entregar(message, subscriberId, maxQosFiltros);
+        }
+    }
+
+    private void entregar(DataMessage message, String subscriberId, int maxQosFiltros) {
+        EntregaSubscritor entrega = entregas.get(subscriberId);
+        if (entrega == null) return;
+
+        int qosEfetivo = Math.min(message.getQos(), maxQosFiltros);
         entrega.entregar(message, qosEfetivo, System.currentTimeMillis());
     }
     
