@@ -11,7 +11,7 @@ public class SubscribeMessage extends SubControlMessage {
     private final String filtro;
 
     public SubscribeMessage(int qos, String filtro) {
-        int len = filtro.getBytes().length;
+        int len = filtro.getBytes(StandardCharsets.UTF_8).length;
         if (qos != 1 && qos != 2)
             throw new IllegalArgumentException("qos inválido: " + qos);
         if (len < 1 || len > 255)
@@ -35,7 +35,7 @@ public class SubscribeMessage extends SubControlMessage {
 
     @Override 
     protected byte[] corpoToBytes() {
-        byte[] filtroBytes = filtro.getBytes();
+        byte[] filtroBytes = filtro.getBytes(StandardCharsets.UTF_8);
         byte[] corpo = new byte[1 + 1 + filtroBytes.length];
         corpo[0] = (byte) qos;
         corpo[1] = (byte) filtroBytes.length;

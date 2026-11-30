@@ -10,12 +10,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import protocolos.tcp.ReplyStatus;
 import protocolos.tcp.Roles;
@@ -29,22 +27,21 @@ import protocolos.tcp.mensagens.ReplyMessage;
 import protocolos.tcp.mensagens.SubscribeMessage;
 import protocolos.tcp.mensagens.UnsubscribeMessage;
 import protocolos.udp.EventCastMessage;
+import protocolos.udp.EventCastType;
 import protocolos.udp.ReceptorJanela;
 import protocolos.udp.mensagens.AckMessage;
 import protocolos.udp.mensagens.DataMessage;
 
 public class Broker {
 
+    /* Endereços e portas UDP dos clientes ligados, por id. */
     private final Map<String, InetAddress> subscribersIP = new ConcurrentHashMap<>();
     private final Map<String, Integer> subscribersPorts = new ConcurrentHashMap<>();
-    private final Map<String, InetAddress> publishersIP = new ConcurrentHashMap<>();
     private final Map<String, Integer> publishersPorts = new ConcurrentHashMap<>();
 
-    /* Mantidas para compatibilidade com os campos da versão inicial. */
+    /* Subscrições de cada subscritor: filtro -> qos. */
     private final Map<String, Map<String, Integer>> subscriberSubscriptions = new ConcurrentHashMap<>();
-    private final Map<String, Map<String, Integer>> publisherRegistrations = new ConcurrentHashMap<>();
-    private final Map<String, DataMessage> publishedTopics = new ConcurrentHashMap<>();
-    private final Map<String, AtomicInteger> subscriberSequences = new ConcurrentHashMap<>();
+
     /* Estado de receção (hopSeq) de cada publisher, chave ip:porta UDP. */
     private final Map<String, ReceptorJanela> receptoresPublishers = new ConcurrentHashMap<>();
 
@@ -94,8 +91,6 @@ public class Broker {
         this.brokerIP = brokerIP == null ? InetAddress.getLoopbackAddress() : brokerIP;
     }
 
-    
-
     public synchronized void start() throws IOException {
         if (running) return;
 
@@ -139,8 +134,8 @@ public class Broker {
         if (temporizador != null) temporizador.shutdownNow();
     }
 
+    // ------------------------------------------------------------------ TCP
 
-    // Tratar TCP 
     private void aceitarLigacoesTCP() {
         while (running) {
             try {
@@ -173,13 +168,11 @@ public class Broker {
             role = hello.getRole();
 
             if (role == Roles.PUBLISHER) {
-                publishersIP.put(id, socket.getInetAddress());
                 publishersPorts.put(id, hello.getUdpPort());
             } else if (role == Roles.SUBSCRIBER) {
                 subscribersIP.put(id, socket.getInetAddress());
                 subscribersPorts.put(id, hello.getUdpPort());
                 subscriberSubscriptions.putIfAbsent(id, new ConcurrentHashMap<>());
-                subscriberSequences.putIfAbsent(id, new AtomicInteger(0));
                 entregaDe(id, socket.getInetAddress(), hello.getUdpPort());
                 sessoesSubscritores.put(id, stream);
             }
@@ -190,16 +183,21 @@ public class Broker {
             while ((message = stream.receber()) != null) {
                 SubControlType type = message.getSubControlType();
                 if (type == SubControlType.REGISTER && role == Roles.PUBLISHER) {
+                    boolean ok = true;
                     for (RegisterMessage.Fluxo fluxo : ((RegisterMessage) message).getFluxos()) {
-                        registerPublisherTopic(id, fluxo.getTopico(), fluxo.getQos());
+                        if (!topicoValido(fluxo.getTopico())) ok = false;
                     }
-                    stream.enviar(new ReplyMessage(SubControlType.REGISTER, ReplyStatus.OK));
+                    stream.enviar(new ReplyMessage(SubControlType.REGISTER,
+                            ok ? ReplyStatus.OK : ReplyStatus.BAD_FILTER));
 
                 } else if (type == SubControlType.SUBSCRIBE && role == Roles.SUBSCRIBER) {
                     SubscribeMessage subscribe = (SubscribeMessage) message;
-                    subscribe(id, subscribe.getFiltro(), subscribe.getQos(),
-                            socket.getInetAddress(), subscribersPorts.get(id));
-                    stream.enviar(new ReplyMessage(SubControlType.SUBSCRIBE, ReplyStatus.OK));
+                    if (filtroValido(subscribe.getFiltro())) {
+                        subscribe(id, subscribe.getFiltro(), subscribe.getQos());
+                        stream.enviar(new ReplyMessage(SubControlType.SUBSCRIBE, ReplyStatus.OK));
+                    } else {
+                        stream.enviar(new ReplyMessage(SubControlType.SUBSCRIBE, ReplyStatus.BAD_FILTER));
+                    }
 
                 } else if (type == SubControlType.UNSUBSCRIBE && role == Roles.SUBSCRIBER) {
                     String filtro = ((UnsubscribeMessage) message).getFiltro();
@@ -215,7 +213,7 @@ public class Broker {
                     stream.enviar(new ReplyMessage(type, ReplyStatus.BAD_REQUEST));
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException | IllegalArgumentException e) {
             // A stream já trata o fecho e os motivos da sessão.
         } finally {
             if (id != null) {
@@ -224,21 +222,19 @@ public class Broker {
                     if (porta != null) {
                         receptoresPublishers.remove(socket.getInetAddress().getHostAddress() + ":" + porta);
                     }
-                    publishersIP.remove(id);
-                    publisherRegistrations.remove(id);
                 } else if (role == Roles.SUBSCRIBER) {
                     removerEntrega(id);
                     sessoesSubscritores.remove(id);
                     subscribersIP.remove(id);
                     subscribersPorts.remove(id);
                     subscriberSubscriptions.remove(id);
-                    subscriberSequences.remove(id);
                 }
             }
         }
     }
 
-    // Tratar UDP
+    // ------------------------------------------------------------------ UDP
+
     private void receberDatagramasUDP() {
         byte[] buffer = new byte[EventCastMessage.TAMANHO_BUFFER];
         while (running) {
@@ -264,8 +260,7 @@ public class Broker {
     }
 
     private void tratarDataUDP(DataMessage message, InetAddress senderIP, int senderPort) {
-        if (message.getEventCastType().getCodigo()
-                != protocolos.udp.EventCastType.PUBLISH.getCodigo()) {
+        if (message.getEventCastType() != EventCastType.PUBLISH) {
             return;
         }
 
@@ -336,105 +331,50 @@ public class Broker {
         }
     }
 
-    // Registo público de um publisher.
-    public void registerPublisher(String id, InetAddress ip, int port) {
-        validarId(id);
-        validarPorta(port, "porta UDP do publisher");
-        publishersIP.put(id, ip);
-        publishersPorts.put(id, port);
-        publisherRegistrations.putIfAbsent(id, new ConcurrentHashMap<>());
-    }
+    // ------------------------------------------------- subscrições e publicação
 
-    // Registo público de um subscriber.
-    public void registerSubscriber(String id, InetAddress ip, int port) {
-        validarId(id);
-        validarPorta(port, "porta UDP do subscriber");
-        subscribersIP.put(id, ip);
-        subscribersPorts.put(id, port);
-        subscriberSubscriptions.putIfAbsent(id, new ConcurrentHashMap<>());
-        subscriberSequences.putIfAbsent(id, new AtomicInteger(0));
-        entregaDe(id, ip, port);
-    }
-
-    // Registo público de um tópico de um publisher.
-    public void registerPublisherTopic(String publisherId, String topic, int qos) {
-        validarId(publisherId);
-        validarTopicoOuFiltro(topic);
-        if (qos != 1 && qos != 2) throw new IllegalArgumentException("qos inválido: " + qos);
-        publisherRegistrations.computeIfAbsent(publisherId, k -> new ConcurrentHashMap<>())
-                .put(topic, qos);
-    }
-
-    // Subscrição pública de um tópico/filtro de um subscriber.
-    public void subscribe(String subscriberId, String filter, int qos,
-                          InetAddress ip, int udpPort) {
-        registerSubscriber(subscriberId, ip, udpPort);
-        subscribe(subscriberId, filter, qos);
-    }
-
-    // Subscrição pública de um tópico/filtro de um subscriber.
     public void subscribe(String subscriberId, String filter, int qos) {
         validarId(subscriberId);
-        validarTopicoOuFiltro(filter);
+        if (!filtroValido(filter)) throw new IllegalArgumentException("filtro inválido: " + filter);
         if (qos != 1 && qos != 2) throw new IllegalArgumentException("qos inválido: " + qos);
         subscriberSubscriptions.computeIfAbsent(subscriberId, k -> new ConcurrentHashMap<>())
                 .put(filter, qos);
-
-        // Entrega aos subscritores novos os tópicos retidos que já correspondem.
-        for (DataMessage retained : publishedTopics.values()) {
-            if (corresponde(retained.getTopico(), filter)) {
-                entregar(retained, subscriberId);
-            }
-        }
+        // Sem retenção: a subscrição só recebe o que for publicado a partir daqui.
     }
 
-    // Remoção pública de uma subscrição de um tópico/filtro de um subscriber.
     public void unsubscribe(String subscriberId, String filter) {
         validarId(subscriberId);
         Map<String, Integer> subscriptions = subscriberSubscriptions.get(subscriberId);
-        if (subscriptions != null) subscriptions.remove(filter);
+        if (subscriptions == null) return;
+        subscriptions.remove(filter);
+
+        // O que já estava em fila e deixou de ter filtro não deve ser enviado.
+        EntregaSubscritor entrega = entregas.get(subscriberId);
+        if (entrega != null) entrega.purgar(t -> qosMaximo(subscriptions, t) != -1);
     }
 
-    // Publica uma mensagem já construída e entrega-a aos subscritores correspondentes.
+    /** Publica uma mensagem e entrega uma só cópia a cada subscritor com algum filtro correspondente. */
     public void publish(DataMessage message) {
         if (message == null) throw new IllegalArgumentException("mensagem não pode ser nula");
-        if (message.getEventCastType().getCodigo()
-                != protocolos.udp.EventCastType.PUBLISH.getCodigo()) {
+        if (message.getEventCastType() != EventCastType.PUBLISH) {
             throw new IllegalArgumentException("a mensagem publicada deve ser PUBLISH");
         }
 
-        publishedTopics.put(message.getTopico(), message);
-
         for (Map.Entry<String, Map<String, Integer>> entry : subscriberSubscriptions.entrySet()) {
-            String subscriberId = entry.getKey();
-            int maxQosFiltros = -1;
-
-            for (Map.Entry<String, Integer> subscription : entry.getValue().entrySet()) {
-                if (corresponde(message.getTopico(), subscription.getKey())) {
-                    maxQosFiltros = Math.max(maxQosFiltros, subscription.getValue());
-                }
-            }
-
+            int maxQosFiltros = qosMaximo(entry.getValue(), message.getTopico());
             if (maxQosFiltros != -1) {
-                entregar(message, subscriberId, maxQosFiltros);
+                entregar(message, entry.getKey(), maxQosFiltros);
             }
         }
     }
 
-    // Entrega uma mensagem a um subscritor específico, considerando o QoS efetivo.
-    private void entregar(DataMessage message, String subscriberId) {
-        Map<String, Integer> subscriptions = subscriberSubscriptions.get(subscriberId);
-        int maxQosFiltros = -1;
-        if (subscriptions != null) {
-            for (Map.Entry<String, Integer> s : subscriptions.entrySet()) {
-                if (corresponde(message.getTopico(), s.getKey())) {
-                    maxQosFiltros = Math.max(maxQosFiltros, s.getValue());
-                }
-            }
+    /** Maior qos entre os filtros que correspondem ao tópico, ou -1 se nenhum corresponde. */
+    private static int qosMaximo(Map<String, Integer> subscricoes, String topico) {
+        int max = -1;
+        for (Map.Entry<String, Integer> s : subscricoes.entrySet()) {
+            if (corresponde(topico, s.getKey())) max = Math.max(max, s.getValue());
         }
-        if (maxQosFiltros != -1) {
-            entregar(message, subscriberId, maxQosFiltros);
-        }
+        return max;
     }
 
     private void entregar(DataMessage message, String subscriberId, int maxQosFiltros) {
@@ -444,36 +384,18 @@ public class Broker {
         int qosEfetivo = Math.min(message.getQos(), maxQosFiltros);
         entrega.entregar(message, qosEfetivo, System.currentTimeMillis());
     }
-    
-    // Getters públicos para os campos do broker
 
-    public String getBrokerId() { 
-        return brokerId; 
-    }
+    // ------------------------------------------------------------------ getters
 
-    public int getBrokerUDPPort() { 
-        return brokerUDPPort; 
-    }
+    public String getBrokerId() { return brokerId; }
 
-    public int getBrokerTCPPort() { 
-        return brokerTCPPort; 
-    }
+    public int getBrokerUDPPort() { return brokerUDPPort; }
 
-    public InetAddress getBrokerIP() { 
-        return brokerIP; 
-    }
+    public int getBrokerTCPPort() { return brokerTCPPort; }
 
-    public boolean isRunning() { 
-        return running; 
-    }
+    public InetAddress getBrokerIP() { return brokerIP; }
 
-    public Map<String, DataMessage> getPublishedTopics() {
-        return Collections.unmodifiableMap(new LinkedHashMap<>(publishedTopics));
-    }
-
-    public DataMessage getPublishedTopic(String topic) { 
-        return publishedTopics.get(topic); 
-    }
+    public boolean isRunning() { return running; }
 
     public Map<String, InetAddress> getSubscribersIP() {
         return Collections.unmodifiableMap(new LinkedHashMap<>(subscribersIP));
@@ -481,10 +403,6 @@ public class Broker {
 
     public Map<String, Integer> getSubscribersPorts() {
         return Collections.unmodifiableMap(new LinkedHashMap<>(subscribersPorts));
-    }
-
-    public Map<String, InetAddress> getPublishersIP() {
-        return Collections.unmodifiableMap(new LinkedHashMap<>(publishersIP));
     }
 
     public Map<String, Integer> getPublishersPorts() {
@@ -498,8 +416,8 @@ public class Broker {
                 : Collections.unmodifiableMap(new LinkedHashMap<>(subscriptions));
     }
 
+    // ------------------------------------------------------------------ validação
 
-    //Métodos auxiliares de validação
     private static void validarId(String id) {
         if (id == null || id.isBlank()) throw new IllegalArgumentException("id não pode ser vazio");
         if (id.getBytes(StandardCharsets.UTF_8).length > 255)
@@ -512,49 +430,35 @@ public class Broker {
         }
     }
 
-    public static void validarTopicoOuFiltro(String value) {
-        if (value == null) throw new IllegalArgumentException("tópico/filtro não pode ser nulo");
-        int len = value.getBytes(StandardCharsets.UTF_8).length;
-        if (len < 1 || len > 255)
-            throw new IllegalArgumentException("tópico/filtro fora de 1..255 bytes");
+    /** Tópico: exatamente três níveis não vazios (regiao/estacao/metrica), sem '*'. */
+    static boolean topicoValido(String topico) {
+        if (topico == null || topico.getBytes(StandardCharsets.UTF_8).length > 255) return false;
+        return niveisValidos(topico.split("/", -1), 3, 3);
     }
 
-    public boolean corresponde(String topico, String filtro) {
-        if (topico == null || filtro == null) return false;
-        if (filtro.equals("*") || filtro.equals("#") || filtro.equals(topico)) return true;
-
-        if (filtro.endsWith("/*") || filtro.endsWith("/#")) {
-            String prefix = filtro.substring(0, filtro.length() - 1);
-            return topico.startsWith(prefix);
+    /** Filtro: um tópico completo, ou um prefixo de 1 ou 2 níveis terminado em "/*". */
+    static boolean filtroValido(String filtro) {
+        if (filtro == null || filtro.getBytes(StandardCharsets.UTF_8).length > 255) return false;
+        if (filtro.endsWith("/*")) {
+            String prefixo = filtro.substring(0, filtro.length() - 2);
+            return niveisValidos(prefixo.split("/", -1), 1, 2);
         }
-        if (filtro.endsWith("*")) return topico.startsWith(filtro.substring(0, filtro.length() - 1));
-        if (filtro.startsWith("*")) return topico.endsWith(filtro.substring(1));
-
-        String[] topicoPartes = topico.split("/", -1);
-        String[] filtroPartes = filtro.split("/", -1);
-        if (filtroPartes.length > topicoPartes.length) return false;
-        for (int i = 0; i < filtroPartes.length; i++) {
-            if (filtroPartes[i].equals("#")) return i == filtroPartes.length - 1;
-            if (filtroPartes[i].equals("*") || filtroPartes[i].equals("+")) continue;
-            if (!filtroPartes[i].equals(topicoPartes[i])) return false;
-        }
-        return filtroPartes.length == topicoPartes.length;
+        return topicoValido(filtro);
     }
 
-    public static void main(String[] args) {
-        if (args.length < 1) {
-            System.err.println("Uso: java Broker <brokerIP>");
-            System.exit(1);
+    private static boolean niveisValidos(String[] niveis, int min, int max) {
+        if (niveis.length < min || niveis.length > max) return false;
+        for (String n : niveis) {
+            if (n.isEmpty() || n.contains("*")) return false;
         }
-        try {
-            InetAddress brokerIP = InetAddress.getByName(args[0]);
-            Broker broker = new Broker(brokerIP, "broker1", 5000, 6000); // Ver isto com configs
-            broker.run();
+        return true;
+    }
+
+    /** Igualdade com o tópico, ou prefixo quando o filtro termina em "/*". */
+    static boolean corresponde(String topico, String filtro) {
+        if (filtro.endsWith("/*")) {
+            return topico.startsWith(filtro.substring(0, filtro.length() - 1));
         }
-        catch (Exception e) {
-            System.err.println("Erro ao iniciar o broker: " + e.getMessage());
-            e.printStackTrace();
-            System.exit(1);
-        }
+        return filtro.equals(topico);
     }
 }

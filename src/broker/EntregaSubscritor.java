@@ -3,11 +3,13 @@ package broker;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.function.Predicate;
 
 import protocolos.udp.EmissorJanela;
 import protocolos.udp.EventCastType;
 import protocolos.udp.mensagens.AckMessage;
 import protocolos.udp.mensagens.DataMessage;
+
 
 /**
  * Estado de entrega do broker para um subscritor (salto broker -> subscritor).
@@ -49,6 +51,11 @@ final class EntregaSubscritor {
         fila.add(new Item(original.getMsgId(), original.getTopico(),
                 original.getConteudo(), qosEfetivo));
         escoar(agora);
+    }
+
+    /** Descarta da fila o que o subscritor já não quer (unsubscribe). O que está em voo segue. */
+    synchronized void purgar(Predicate<String> manter) {
+        fila.removeIf(i -> !manter.test(i.topico));
     }
 
     synchronized void aoReceberAck(AckMessage ack, long agora) {

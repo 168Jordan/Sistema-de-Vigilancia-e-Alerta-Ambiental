@@ -16,7 +16,7 @@ public class RegisterMessage extends SubControlMessage {
         private final String topico;
 
         public Fluxo (int qos,String topico){
-            int len = topico.getBytes().length;
+            int len = topico.getBytes(StandardCharsets.UTF_8).length;
                 if (qos != 1 && qos != 2)
                     throw new IllegalArgumentException("qos inválido: " + qos);
                 if (len < 1 || len > 255)

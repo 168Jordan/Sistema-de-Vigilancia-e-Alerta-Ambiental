@@ -23,6 +23,7 @@ import protocolos.udp.EmissorJanela;
 import protocolos.udp.EventCastMessage;
 import protocolos.udp.EventCastType;
 import protocolos.udp.mensagens.AckMessage;
+import protocolos.tcp.Ligacao;
 
 public final class Publisher {
 
@@ -38,7 +39,7 @@ public final class Publisher {
         long drainMs = config.getInt("drain") * 1000L;
         List<Config.Publish> fluxos = config.publishes();
 
-        Socket tcpSocket = new Socket(broker.host(), broker.porta());
+        Socket tcpSocket = Ligacao.ligar(broker.host(), broker.porta(), 10_000);
         SubControlStream stream = new SubControlStream(tcpSocket, 5000, 5000);
         DatagramSocket udpSocket = new DatagramSocket();
 
@@ -137,6 +138,7 @@ public final class Publisher {
                     + " retransmissões=" + emissor.getRetransmissoes());
         } finally {
             udpSocket.close();
+            stream.encerrar();
             stream.fechar();
         }
     }

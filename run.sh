@@ -45,7 +45,7 @@ compilar() {
     tmp="$out.tmp.$$"
     rm -rf "$tmp"
     mkdir -p "$tmp" || return 1
-    find "$src" -type f -name '*.java' > "$tmp/.fontes"
+    find "$src" -type f -name '*.java' | sed 's/.*/"&"/' > "$tmp/.fontes"
     if [ ! -s "$tmp/.fontes" ]; then
         echo "run.sh: nenhum ficheiro .java em $src" >&2
         rm -rf "$tmp"; return 1

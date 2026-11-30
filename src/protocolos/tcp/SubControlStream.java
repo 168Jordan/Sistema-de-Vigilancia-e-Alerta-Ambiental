@@ -12,6 +12,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
+import protocolos.tcp.mensagens.ByeMessage;
 import protocolos.tcp.mensagens.ReplyMessage;
 
 /**
@@ -26,7 +27,7 @@ public final class SubControlStream {
 
     public enum CloseReason {
         PEER_CLOSED,     // EOF entre frames
-        PEER_BYE,        // recebeu BYE
+        PEER_BYE,        // recebeu BYE (ou o REPLY OK ao nosso BYE)
         PEER_ERROR,      // recebeu REPLY{BYE, erro}: o par encerrou a sessão
         TIMEOUT,         // temporizador expirou
         PROTOCOL_ERROR,  // frame inválido: avisou o par e fechou
@@ -146,7 +147,7 @@ public final class SubControlStream {
             frame[2] = lenBytes[1];
             System.arraycopy(body, 0, frame, SubControlMessage.HEADER_SIZE, len);
             return acompanhar(SubControlMessage.deserialize(frame));
-            
+
         } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
             terminarComErro(CloseReason.PROTOCOL_ERROR, e.getMessage());
             return null;
@@ -182,6 +183,10 @@ public final class SubControlStream {
             case REPLY: {
                 ReplyMessage r = (ReplyMessage) m;
                 if (r.getReplyTo() == SubControlType.BYE) {
+                    if (r.isOk()) {               // resposta ao nosso BYE: terminação ordenada
+                        fechar(CloseReason.PEER_BYE, "BYE confirmado");
+                        return r;
+                    }
                     fechar(CloseReason.PEER_ERROR, "o par encerrou a sessão: " + r.getStatus());
                     return null;
                 }
@@ -247,6 +252,22 @@ public final class SubControlStream {
             for (int i = 0; i < 64 && in.read(lixo) >= 0; i++) { }
         } catch (IOException ignored) {
         }
+    }
+
+    /**
+     * Terminação ordenada: envia BYE, espera o REPLY (máx. 2 s) e fecha.
+     * Não faz nada se a sessão já estiver fechada.
+     */
+    public void encerrar() {
+        if (estaFechada()) return;
+        try {
+            enviar(new ByeMessage());
+            socket.setSoTimeout(2000);
+            receber();
+        } catch (IOException ignored) {
+            // o par pode já ter saído
+        }
+        fechar();
     }
 
     public void fechar() {

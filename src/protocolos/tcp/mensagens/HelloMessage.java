@@ -1,5 +1,5 @@
 package protocolos.tcp.mensagens;
-
+import java.nio.charset.StandardCharsets;
 import protocolos.tcp.Roles;
 import protocolos.tcp.SubControlMessage;
 import protocolos.tcp.SubControlType;
@@ -11,7 +11,7 @@ public final class HelloMessage extends SubControlMessage {
     private final String id;
 
     public HelloMessage(Roles role, int udpPort, String id) {
-        int idLength = id.getBytes().length;
+        int idLength = id.getBytes(StandardCharsets.UTF_8).length;
         if (udpPort < 1 || udpPort > 65535) {
             throw new IllegalArgumentException("O valor da porta UDP deve estar entre 1 e 65535.");
         }
@@ -30,7 +30,7 @@ public final class HelloMessage extends SubControlMessage {
 
     @Override
     protected byte[] corpoToBytes() {
-        byte[] idBytes = id.getBytes();
+        byte[] idBytes = id.getBytes(StandardCharsets.UTF_8);
         byte[] corpo = new byte[1 + 2 + 1 + idBytes.length];
         corpo[0] = (byte) role.getCodigo();
         corpo[1] = (byte) ((udpPort >> 8) & 0xFF);
@@ -53,7 +53,7 @@ public final class HelloMessage extends SubControlMessage {
         if (body.length != 4 + idLength) {
             throw new IllegalArgumentException("O tamanho do corpo do pacote não corresponde ao tamanho do ID especificado.");
         }
-        String id = new String(body, 4, idLength);
+        String id = new String(body, 4, idLength, StandardCharsets.UTF_8);
         return new HelloMessage(role, udpPort, id);
     }
 

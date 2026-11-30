@@ -10,7 +10,7 @@ public class UnsubscribeMessage extends SubControlMessage {
     private final String filtro;
 
     public UnsubscribeMessage(String filtro) {
-        int len = filtro.getBytes().length;
+        int len = filtro.getBytes(StandardCharsets.UTF_8).length;
         if (len < 1 || len > 255)
             throw new IllegalArgumentException("filtro fora de 1..255 bytes");
         this.filtro = filtro;

@@ -18,11 +18,70 @@ import java.util.Set;
  */
 public final class Config {
 
-    public record Endereco(String host, int porta) { }
-    public record Publish(String topico, int qos, int count, int rate) { }
-    public record Subscribe(String filtro, int qos) { }
-    /** Ação temporizada: subscribe (com qos) ou unsubscribe (qos = 0). */
-    public record At(int segundos, boolean subscribe, String filtro, int qos) { }
+    public static final class Endereco {
+    private final String host;
+    private final int porta;
+
+    public Endereco(String host, int porta) {
+        this.host = host;
+        this.porta = porta;
+    }
+
+    public String host() { return host; }
+    public int porta() { return porta; }
+}
+
+public static final class Publish {
+    private final String topico;
+    private final int qos;
+    private final int count;
+    private final int rate;
+
+    public Publish(String topico, int qos, int count, int rate) {
+        this.topico = topico;
+        this.qos = qos;
+        this.count = count;
+        this.rate = rate;
+    }
+
+    public String topico() { return topico; }
+    public int qos() { return qos; }
+    public int count() { return count; }
+    public int rate() { return rate; }
+}
+
+public static final class Subscribe {
+    private final String filtro;
+    private final int qos;
+
+    public Subscribe(String filtro, int qos) {
+        this.filtro = filtro;
+        this.qos = qos;
+    }
+
+    public String filtro() { return filtro; }
+    public int qos() { return qos; }
+}
+
+/** Ação temporizada: subscribe (com qos) ou unsubscribe (qos = 0). */
+public static final class At {
+    private final int segundos;
+    private final boolean subscribe;
+    private final String filtro;
+    private final int qos;
+
+    public At(int segundos, boolean subscribe, String filtro, int qos) {
+        this.segundos = segundos;
+        this.subscribe = subscribe;
+        this.filtro = filtro;
+        this.qos = qos;
+    }
+
+    public int segundos() { return segundos; }
+    public boolean subscribe() { return subscribe; }
+    public String filtro() { return filtro; }
+    public int qos() { return qos; }
+}
 
     private static final Set<String> UNICAS = Set.of(
             "bind", "control_port", "data_port", "broker_control", "log",
