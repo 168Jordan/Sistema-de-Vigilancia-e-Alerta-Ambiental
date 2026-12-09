@@ -12,7 +12,8 @@ import protocolos.udp.mensagens.DataMessage;
 
 
 /**
- * Estado de entrega do broker para um subscritor (salto broker -> subscritor).
+ * Estado de entrega do broker para um subscritor (salto broker -> subscritor),
+ * ou para um broker vizinho (salto broker -> broker, fase 4).
  *
  * Cada subscritor tem o seu EmissorJanela (hopSeq, janela e temporizadores próprios)
  * e a sua fila: quando a janela enche, as mensagens novas esperam aqui, sem
@@ -37,12 +38,19 @@ final class EntregaSubscritor {
     }
 
     private final EmissorJanela emissor;
+    /** DELIVER para um subscritor; PUBLISH para um broker vizinho (fase 4). */
+    private final EventCastType tipo;
     private final Deque<Item> fila = new ArrayDeque<>();
     /** Início do prazo de evict_after: o último ACK, ou o instante em que passou a haver algo por entregar. */
     private long referencia;
 
     EntregaSubscritor(EmissorJanela.Transmissor transmissor, long rtoMs) {
+        this(transmissor, rtoMs, EventCastType.DELIVER);
+    }
+
+    EntregaSubscritor(EmissorJanela.Transmissor transmissor, long rtoMs, EventCastType tipo) {
         this.emissor = new EmissorJanela(transmissor, rtoMs);
+        this.tipo = tipo;
     }
 
     /** Põe a publicação na fila deste subscritor e envia o que a janela deixar. */
@@ -91,7 +99,7 @@ final class EntregaSubscritor {
         while (!fila.isEmpty() && emissor.temEspaco()) {
             Item i = fila.poll();
             try {
-                emissor.enviar(EventCastType.DELIVER, i.qos, i.msgId, i.topico, i.conteudo, agora);
+                emissor.enviar(tipo, i.qos, i.msgId, i.topico, i.conteudo, agora);
             } catch (IOException e) {
                 // o transmissor trata os seus próprios erros de envio
             }
