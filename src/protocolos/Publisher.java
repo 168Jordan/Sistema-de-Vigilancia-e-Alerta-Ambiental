@@ -9,6 +9,8 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 
 import config.Config;
@@ -31,6 +33,21 @@ public final class Publisher {
     static final long RTO_MS = 200;
 
     private Publisher() { }
+
+    /** Publicação já feita (e registada) à espera de espaço na janela de envio. */
+    private static final class PorEnviar {
+        final int qos;
+        final long msgId;
+        final String topico;
+        final byte[] conteudo;
+
+        PorEnviar(int qos, long msgId, String topico, byte[] conteudo) {
+            this.qos = qos;
+            this.msgId = msgId;
+            this.topico = topico;
+            this.conteudo = conteudo;
+        }
+    }
 
     public static void run(String id, Config config) throws Exception {
         Config.Endereco broker = config.getEndereco("broker_control");
@@ -74,6 +91,13 @@ public final class Publisher {
             long msgId = 1;
             long proximoEnvio = System.currentTimeMillis();
             long fimDrain = Long.MAX_VALUE;
+            /*
+             * A publicação (publish()) acontece ao ritmo da configuração e é registada nesse
+             * momento; o envio espera por espaço na janela. Assim o drain conta a partir da
+             * última publicação, mesmo que o broker deixe de confirmar e a janela fique cheia
+             * (sem isto, o publicador nunca terminava).
+             */
+            Deque<PorEnviar> fila = new ArrayDeque<>();
             byte[] buf = new byte[EventCastMessage.TAMANHO_BUFFER];
 
             fluxo = saltarVazios(fluxos, fluxo);
@@ -82,11 +106,11 @@ public final class Publisher {
                 long agora = System.currentTimeMillis();
                 boolean haPorEnviar = fluxo < fluxos.size();
 
-                // 1. envia a próxima publicação se for a hora e a janela tiver espaço
-                if (haPorEnviar && agora >= proximoEnvio && emissor.temEspaco()) {
+                // 1. publica a próxima mensagem se for a hora (regista-a e põe-na na fila)
+                if (haPorEnviar && agora >= proximoEnvio) {
                     Config.Publish f = fluxos.get(fluxo);
                     byte[] conteudo = ("Sensor data " + (noFluxo + 1)).getBytes(StandardCharsets.UTF_8);
-                    emissor.enviar(EventCastType.PUBLISH, f.qos(), msgId, f.topico(), conteudo, agora);
+                    fila.add(new PorEnviar(f.qos(), msgId, f.topico(), conteudo));
 
                     logWriter.write(agora + " " + id + " " + f.topico() + " " + msgId);
                     logWriter.newLine();
@@ -102,21 +126,27 @@ public final class Publisher {
                     }
                 }
 
-                // 2. retransmite o que expirou
+                // 2. envia o que estiver na fila e couber na janela
+                while (!fila.isEmpty() && emissor.temEspaco()) {
+                    PorEnviar e = fila.poll();
+                    emissor.enviar(EventCastType.PUBLISH, e.qos, e.msgId, e.topico, e.conteudo, agora);
+                }
+
+                // 3. retransmite o que expirou
                 emissor.retransmitirExpirados(agora);
 
-                // 3. terminação: tudo confirmado, ou esgotou o drain
+                // 4. terminação: tudo enviado e confirmado, ou esgotou o drain
                 haPorEnviar = fluxo < fluxos.size();
-                if (!haPorEnviar && emissor.tudoConfirmado()) break;
+                if (!haPorEnviar && fila.isEmpty() && emissor.tudoConfirmado()) break;
                 if (agora >= fimDrain) {
-                    System.err.println("Aviso: " + emissor.emVoo()
+                    System.err.println("Aviso: " + (emissor.emVoo() + fila.size())
                             + " publicações sem confirmação ao fim de drain");
                     break;
                 }
 
-                // 4. espera por um ACK até ao próximo evento (envio, expiração ou fim do drain)
+                // 5. espera por um ACK até ao próximo evento (publicação, expiração ou fim do drain)
                 long prazo = Math.min(emissor.proximoPrazo(), fimDrain);
-                if (haPorEnviar && emissor.temEspaco()) prazo = Math.min(prazo, proximoEnvio);
+                if (haPorEnviar) prazo = Math.min(prazo, proximoEnvio);
                 long espera = Math.max(1, Math.min(1000, prazo - System.currentTimeMillis()));
                 udpSocket.setSoTimeout((int) espera);
 
